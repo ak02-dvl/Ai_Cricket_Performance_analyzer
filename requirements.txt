@@ -9,3 +9,6 @@ Pillow
 plotly
 imageio-ffmpeg
 yt-dlp[default,deno]
+mediapipe==0.10.21
+numpy<2
+opencv-python-headless==4.11.0.86
