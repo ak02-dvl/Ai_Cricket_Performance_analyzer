@@ -1,11 +1,11 @@
 streamlit
 opencv-python-headless
 ultralytics
-mediapipe==0.10.21
-numpy<2
+mediapipe
 reportlab
-plotly
+numpy
 pandas
 Pillow
+plotly
 imageio-ffmpeg
-yt-dlp
+yt-dlp[default,deno]

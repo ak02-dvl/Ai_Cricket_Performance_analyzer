@@ -326,59 +326,108 @@ def inspect_video_metadata(video_path, file_name, file_size_bytes):
 
 def download_video_from_url(video_url, temp_dir):
     """Download a video from a direct URL, Google Drive share link, or YouTube/yt-dlp URL."""
-    clean_url = video_url.strip()
+    import shutil
+
+    clean_url = str(video_url or "").strip()
     parsed = urllib.parse.urlparse(clean_url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise RuntimeError("Please enter a valid http:// or https:// video URL.")
+
     host = parsed.netloc.lower()
     is_youtube_or_social = any(
         domain in host
         for domain in ("youtube.com", "youtu.be", "instagram.com", "twitter.com", "x.com", "vimeo.com")
     )
+    is_gdrive = "drive.google.com" in host or "drive.usercontent.google.com" in host
 
-    # Convert Google Drive view link to direct download link
-    gdrive_match = re.search(r"/file/d/([a-zA-Z0-9_-]+)", clean_url)
-    if gdrive_match:
-        file_id = gdrive_match.group(1)
-        clean_url = f"https://drive.google.com/uc?export=download&id={file_id}"
+    # Convert Google Drive share links to the direct usercontent download endpoint
+    if is_gdrive:
+        gdrive_match = (
+            re.search(r"/file/d/([a-zA-Z0-9_-]+)", clean_url)
+            or re.search(r"[?&]id=([a-zA-Z0-9_-]+)", clean_url)
+        )
+        if gdrive_match:
+            file_id = gdrive_match.group(1)
+            clean_url = (
+                "https://drive.usercontent.google.com/download"
+                f"?id={file_id}&export=download&confirm=t"
+            )
 
-    # 1. Use yt-dlp for YouTube / web video platforms
+    is_direct_file = os.path.splitext(parsed.path)[1].lower() in (".mp4", ".avi", ".mov", ".mkv")
+
+    # 1. Use yt-dlp for YouTube / web video pages (skip for Drive & direct video files)
     yt_error = None
-    try:
-        import yt_dlp
-        out_template = os.path.join(temp_dir, "%(title).60s.%(ext)s")
-        ydl_opts = {
-            "format": "best[vcodec!=none][acodec!=none]/best[vcodec!=none]/best",
-            "outtmpl": out_template,
-            "noplaylist": True,
-            "quiet": True,
-            "no_warnings": True,
-            "extractor_args": {
-                "youtube": {
-                    "player_client": ["android", "tv_embedded", "web"],
-                }
-            },
-        }
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            ydl.extract_info(clean_url, download=True)
-            # Find the actual downloaded/merged video file in temp_dir
+    if not is_gdrive and not is_direct_file:
+        cookie_file = None
+        try:
+            import yt_dlp
+
+            out_template = os.path.join(temp_dir, "%(title).60s.%(ext)s")
+            has_ffmpeg = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+
+            ydl_opts = {
+                "format": (
+                    "bv*+ba/b"
+                    if has_ffmpeg
+                    else "best[vcodec!=none][acodec!=none]/best[vcodec!=none]/best"
+                ),
+                "outtmpl": out_template,
+                "noplaylist": True,
+                "quiet": False,
+                "no_warnings": False,
+                "source_address": "0.0.0.0",
+            }
+            if has_ffmpeg:
+                ydl_opts["merge_output_format"] = "mp4"
+
+            # Optional Streamlit Cloud secrets (ignored locally if secrets.toml is absent)
+            try:
+                proxy_url = str(st.secrets.get("YOUTUBE_PROXY", "")).strip()
+                if proxy_url:
+                    ydl_opts["proxy"] = proxy_url
+                cookies_txt = str(st.secrets.get("YOUTUBE_COOKIES", "")).strip()
+                if cookies_txt:
+                    cookie_file = os.path.join(temp_dir, "yt_cookies.txt")
+                    with open(cookie_file, "w", encoding="utf-8") as cf:
+                        cf.write(cookies_txt)
+                    ydl_opts["cookiefile"] = cookie_file
+            except Exception:
+                pass
+
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    ydl.extract_info(clean_url, download=True)
+            finally:
+                if cookie_file and os.path.isfile(cookie_file):
+                    try:
+                        os.remove(cookie_file)
+                    except OSError:
+                        pass
+
             candidates = [
                 os.path.join(temp_dir, f)
                 for f in os.listdir(temp_dir)
-                if os.path.isfile(os.path.join(temp_dir, f)) and not f.endswith(".part")
+                if (
+                    os.path.isfile(os.path.join(temp_dir, f))
+                    and not f.endswith((".part", ".ytdl"))
+                    and f != "yt_cookies.txt"
+                )
             ]
             if candidates:
                 downloaded_path = max(candidates, key=os.path.getsize)
                 safe_name = os.path.basename(downloaded_path)
                 return downloaded_path, safe_name, os.path.getsize(downloaded_path)
-    except ImportError:
-        yt_error = "yt-dlp is not installed. Run: pip install yt-dlp"
-    except Exception as exc:
-        yt_error = str(exc)
+        except ImportError:
+            yt_error = 'yt-dlp is not installed. Run: python -m pip install -U "yt-dlp[default]"'
+        except Exception as exc:
+            yt_error = str(exc)
 
-    # Do not fall back to raw HTML download for YouTube/social URLs
-    if is_youtube_or_social:
-        raise RuntimeError(f"YouTube/web video download failed: {yt_error or 'No playable stream found.'}")
+        if is_youtube_or_social:
+            raise RuntimeError(
+                f"YouTube/web video download failed: {yt_error or 'No playable stream found.'}"
+            )
 
-    # 2. Direct HTTP/HTTPS video file download (.mp4, .avi, .mov, Google Drive)
+    # 2. Direct HTTP/HTTPS download (Google Drive & direct .mp4/.avi/.mov/.mkv URLs)
     url_basename = os.path.basename(parsed.path)
     if os.path.splitext(url_basename)[1].lower() not in (".mp4", ".avi", ".mov", ".mkv"):
         url_basename = "linked_batting_video.mp4"
@@ -390,10 +439,18 @@ def download_video_from_url(video_url, temp_dir):
         clean_url,
         headers={"User-Agent": "Mozilla/5.0"},
     )
-    with urllib.request.urlopen(req, timeout=45) as resp:
+    with urllib.request.urlopen(req, timeout=60) as resp:
         content_type = resp.headers.get("Content-Type", "").lower()
         if "text/html" in content_type:
-            raise RuntimeError("The URL returned an HTML webpage instead of a direct video file.")
+            if is_gdrive:
+                raise RuntimeError(
+                    "Google Drive returned a webpage instead of the video. "
+                    "Set Share -> General access to 'Anyone with the link' (Viewer)."
+                )
+            detail = f" ({yt_error})" if yt_error else ""
+            raise RuntimeError(
+                f"The URL returned an HTML webpage instead of a direct video file.{detail}"
+            )
         with open(input_path, "wb") as out_f:
             while True:
                 chunk = resp.read(1024 * 1024)
@@ -402,7 +459,6 @@ def download_video_from_url(video_url, temp_dir):
                 out_f.write(chunk)
 
     return input_path, safe_name, os.path.getsize(input_path)
-
 # ============================================================
 # UI STYLING & REUSABLE COMPONENTS
 # ============================================================
