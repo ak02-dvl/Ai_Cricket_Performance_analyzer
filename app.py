@@ -18,6 +18,7 @@ from copy import deepcopy
 
 import cv2
 import streamlit as st
+import base64
 
 try:
     import plotly.graph_objects as go
@@ -1516,7 +1517,21 @@ def build_technique_weakness_comparison_chart(scores_dict):
     fig.update_xaxes(range=[0, 115])
     return fig
 
-
+def render_live_frame_b64(placeholder, rgb_frame):
+    """Render an RGB frame inline via Base64 to bypass MediaFileHandler 404s."""
+    if rgb_frame is None:
+        return
+    bgr_frame = cv2.cvtColor(rgb_frame, cv2.COLOR_RGB2BGR)
+    ok, buffer = cv2.imencode(".jpg", bgr_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+    if not ok:
+        return
+    b64_str = base64.b64encode(buffer.tobytes()).decode("ascii")
+    placeholder.markdown(
+        f'<div style="display:flex;justify-content:center;background:#070D19;border-radius:12px;padding:6px;border:1px solid rgba(96,165,250,0.18);">'
+        f'<img src="data:image/jpeg;base64,{b64_str}" style="max-width:100%;max-height:62vh;border-radius:8px;object-fit:contain;" />'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
 # ============================================================
 # VIDEO PROCESSING PIPELINE EXECUTION (UNCHANGED ANALYZER LOGIC)
 # ============================================================
@@ -1829,11 +1844,12 @@ def execute_video_analysis_pipeline(video_meta, batting_stance):
             display_frame = cv2.cvtColor(display_output, cv2.COLOR_BGR2RGB)
             last_annotated_rgb = display_frame
 
-            video_placeholder.image(
-                display_frame,
-                channels="RGB",
-                use_container_width=False,
-            )
+            #video_placeholder.image(
+                #display_frame,
+                #channels="RGB",
+                #use_container_width=False,
+            #)
+            render_live_frame_b64(video_placeholder, display_frame)
 
             # Live Telemetry Cards
             live_phase.metric("Current Phase", phase)
@@ -2459,11 +2475,13 @@ def render_video_analysis_page():
 
     if bundle.get("last_annotated_rgb") is not None:
         render_section_header("Final Annotated Frame Snapshot")
-        st.image(
-            bundle["last_annotated_rgb"],
-            channels="RGB",
-            use_container_width=False,
-        )
+        #st.image(
+            #bundle["last_annotated_rgb"],
+            #channels="RGB",
+            #use_container_width=False,
+        #)
+        snapshot_placeholder = st.empty()
+        render_live_frame_b64(snapshot_placeholder, bundle["last_annotated_rgb"])
 
     btn_c1, btn_c2 = st.columns(2)
     with btn_c1:
